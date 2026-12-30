@@ -6,12 +6,15 @@ import { ProviderRegistry } from './domain/providers/provider-registry.js';
 import { OpenAIAdapter } from './domain/providers/openai/openai.adapter.js';
 import { AnthropicAdapter } from './domain/providers/anthropic/anthropic.adapter.js';
 import { DifyAdapter } from './domain/providers/dify.adapter.js';
+import { OpenAICompatibleAdapter } from './domain/providers/local/openai-compatible.adapter.js';
 import { TokenCounterService } from './domain/usage/token-counter.service.js';
 import { CompressionService } from './domain/chat/compression.service.js';
 import { ChatService } from './domain/chat/chat.service.js';
 import { PersistenceService } from './domain/usage/persistence.service.js';
 import { CostService } from './domain/usage/cost.service.js';
 import { ModelRouterService } from './domain/routing/model-router.service.js';
+import { loadModelsConfig } from './config/models.js';
+import { devLoginEnabled, requireAuth, resolveJwtSecret } from './config/auth.js';
 import { chatRoutes } from './routes/chat.js';
 import { healthRoutes } from './routes/health.js';
 import { authRoutes } from './routes/auth.js';
@@ -19,22 +22,49 @@ import { conversationRoutes } from './routes/conversations.js';
 import { usageRoutes } from './routes/usage.js';
 import { modelRoutes } from './routes/models.js';
 
-export async function buildApp() {
-  const app = Fastify({ logger: true });
+export interface BuildAppOptions {
+  env?: NodeJS.ProcessEnv;
+  logger?: boolean;
+}
+
+export async function buildApp(options: BuildAppOptions = {}) {
+  const env = options.env ?? process.env;
+  const app = Fastify({ logger: options.logger ?? true });
 
   await app.register(cors);
   await app.register(sensible);
-  await app.register(fastifyJwt, { secret: process.env.JWT_SECRET || 'change-me' });
+  const jwt = resolveJwtSecret(env, (m) => app.log.warn(m));
+  await app.register(fastifyJwt, { secret: jwt.secret });
 
   const registry = new ProviderRegistry();
-  if (process.env.OPENAI_BASE_URL && process.env.OPENAI_API_KEY) {
-    registry.registerProvider(new OpenAIAdapter(process.env.OPENAI_BASE_URL, process.env.OPENAI_API_KEY));
+  if (env.OPENAI_BASE_URL && env.OPENAI_API_KEY) {
+    registry.registerProvider(new OpenAIAdapter(env.OPENAI_BASE_URL, env.OPENAI_API_KEY));
   }
-  if (process.env.ANTHROPIC_API_KEY) {
-    registry.registerProvider(new AnthropicAdapter(process.env.ANTHROPIC_API_KEY));
+  if (env.ANTHROPIC_API_KEY) {
+    registry.registerProvider(new AnthropicAdapter(env.ANTHROPIC_API_KEY));
   }
-  if (process.env.DIFY_BASE_URL && process.env.DIFY_API_KEY) {
-    registry.registerProvider(new DifyAdapter(process.env.DIFY_BASE_URL, process.env.DIFY_API_KEY));
+  if (env.DIFY_BASE_URL && env.DIFY_API_KEY) {
+    registry.registerProvider(new DifyAdapter(env.DIFY_BASE_URL, env.DIFY_API_KEY));
+  }
+  // Local providers need no API key and are on by default (local-first);
+  // disable with OLLAMA_ENABLED=false / LLAMA_SERVER_ENABLED=false.
+  if (env.OLLAMA_ENABLED !== 'false') {
+    registry.registerProvider(
+      new OpenAICompatibleAdapter(
+        'ollama',
+        env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434',
+        env.OLLAMA_API_KEY || undefined
+      )
+    );
+  }
+  if (env.LLAMA_SERVER_ENABLED !== 'false') {
+    registry.registerProvider(
+      new OpenAICompatibleAdapter(
+        'llama-server',
+        env.LLAMA_SERVER_BASE_URL || 'http://127.0.0.1:8080',
+        env.LLAMA_SERVER_API_KEY || undefined
+      )
+    );
   }
 
   const tokenCounter = new TokenCounterService();
@@ -42,11 +72,12 @@ export async function buildApp() {
   const costService = new CostService();
   const persistenceService = new PersistenceService(tokenCounter, costService);
   const chatService = new ChatService(registry, tokenCounter, compressionService, persistenceService);
-  const modelRouter = new ModelRouterService();
+  const modelRouter = new ModelRouterService(loadModelsConfig(env));
 
   app.decorate('chatService', chatService);
   app.decorate('modelRouter', modelRouter);
-  app.addHook('preHandler', async (req: any) => {
+  const authRequired = requireAuth(env);
+  app.addHook('preHandler', async (req: any, reply: any) => {
     const auth = req.headers.authorization;
     if (auth?.startsWith('Bearer ')) {
       try {
@@ -55,11 +86,16 @@ export async function buildApp() {
         return;
       } catch {}
     }
+    if (authRequired && req.url.startsWith('/v1/')) {
+      return reply.code(401).send({
+        error: { message: 'Unauthorized', type: 'authentication_error', param: null, code: null }
+      });
+    }
     req.user = { id: 'demo-user' };
   });
 
   await healthRoutes(app);
-  await authRoutes(app);
+  await authRoutes(app, { devLoginEnabled: devLoginEnabled(env) });
   await chatRoutes(app);
   await modelRoutes(app);
   await conversationRoutes(app);

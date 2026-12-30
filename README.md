@@ -7,11 +7,15 @@ A Node.js/TypeScript AI gateway for Dify/OpenAI-compatible routing.
 - OpenAI-compatible `POST /v1/chat/completions`
 - OpenAI-compatible `GET /v1/models`
 - Dify bridge for blocking + streaming chat
-- Model auto-routing:
+- Model registry in `config/models.json` (see below), with prefix routing as fallback:
+  - registry exact match first (optional `upstreamModel` rename)
   - `dify-app` / `dify/*` -> `dify`
   - `claude*` -> `anthropic`
-  - fallback -> `openai`
-- JWT dev login endpoint for local testing
+  - `ollama/<model>` -> `ollama`, `llama/<model>` -> `llama-server` (prefix stripped)
+  - fallback -> registry `defaultProvider` (default `openai`)
+- Local providers: Ollama (`http://127.0.0.1:11434`) and llama.cpp llama-server
+  (`http://127.0.0.1:8080`), OpenAI-compatible, blocking + streaming, on by default
+- JWT dev login endpoint for local testing (opt-in, `ENABLE_DEV_LOGIN=true`)
 - Local JSON persistence for:
   - conversations
   - messages
@@ -44,28 +48,54 @@ pnpm dev
 
 ## Environment
 
-Required for Dify routing:
+See `.env.example` for the full list. Highlights:
 
 ```bash
-DIFY_BASE_URL=http://localhost/v1
-DIFY_API_KEY=app-xxxxx
-JWT_SECRET=change-me
+# If unset (or left as "change-me"), a random secret is generated at startup
+# and tokens stop verifying after a restart. Set it for stable tokens.
+JWT_SECRET=...
+
+# Dev login mints an admin JWT with no credentials; local testing only.
+ENABLE_DEV_LOGIN=false
+
+# When true, /v1/* without a valid JWT returns 401. Default off.
+REQUIRE_AUTH=false
+
+# Local providers (enabled by default; *_ENABLED=false to disable).
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+LLAMA_SERVER_BASE_URL=http://127.0.0.1:8080
+
+# Model registry path (default ./config/models.json when present).
+# MODELS_CONFIG_PATH=./config/models.json
 ```
 
-Optional:
+Required for Dify routing: `DIFY_BASE_URL` and `DIFY_API_KEY`.
+Optional: `PORT`, `DIFY_TIMEOUT_MS`, `LOCAL_STORE_PATH`,
+`OPENAI_BASE_URL`/`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`.
 
-```bash
-PORT=3000
-DIFY_TIMEOUT_MS=180000
-LOCAL_STORE_PATH=./data/local-store.json
-OPENAI_BASE_URL=https://api.openai.com/v1
-OPENAI_API_KEY=
-ANTHROPIC_API_KEY=
+## Model registry
+
+`config/models.json` maps client-facing model ids to providers:
+
+```json
+{
+  "defaultProvider": "openai",
+  "models": [
+    { "id": "gpt-4o-mini", "provider": "openai", "owned_by": "openai-compatible" },
+    { "id": "qwen2.5:7b", "provider": "ollama" },
+    { "id": "autoglm", "provider": "llama-server", "upstreamModel": "autoglm-phone-9b" }
+  ]
+}
 ```
+
+`GET /v1/models` lists exactly these entries. Without the file, built-in
+defaults (`dify-app`, `claude-3-5-sonnet`, `gpt-4o-mini`) are used.
+Unregistered models still route by prefix (`ollama/...`, `claude...`, ...).
 
 ## Dev login
 
-Get a JWT for local testing:
+Disabled by default. Start with `ENABLE_DEV_LOGIN=true`, then get a JWT for
+local testing:
 
 ```bash
 curl -X POST http://localhost:3000/auth/dev-login
@@ -205,7 +235,7 @@ curl http://localhost:3000/v1/usage \
 Use ai-gateway as an OpenAI-compatible endpoint:
 
 - Base URL: `http://127.0.0.1:3000/v1`
-- API Key: JWT from `/auth/dev-login`
+- API Key: JWT from `/auth/dev-login` (start with `ENABLE_DEV_LOGIN=true`)
 - Model: `dify-app`
 
 Recommended request metadata for context tuning:
@@ -217,6 +247,13 @@ Recommended request metadata for context tuning:
     "reservedOutputTokens": 1024
   }
 }
+```
+
+## Tests
+
+```bash
+pnpm test        # node:test via tsx; covers routing, JWT auth, local providers
+pnpm typecheck   # needs `pnpm prisma:generate` first (Prisma client types)
 ```
 
 ## Notes
