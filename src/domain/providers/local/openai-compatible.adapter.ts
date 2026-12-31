@@ -63,9 +63,16 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     return res;
   }
 
+  private upstreamError(error: any): Error {
+    const detail =
+      typeof error === 'string' ? error : error?.message || JSON.stringify(error);
+    return new Error(`Provider ${this.name} stream error from ${this.endpoint}: ${detail}`);
+  }
+
   async chat(input: ChatRequest): Promise<ChatResponse> {
     const res = await this.post(input, false);
     const data: any = await res.json();
+    if (data?.error) throw this.upstreamError(data.error);
     const choice = data.choices?.[0];
 
     return {
@@ -101,13 +108,19 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
         if (!line.startsWith('data:')) continue;
         const payload = line.slice('data:'.length).trim();
         if (payload === '[DONE]') return;
+        let parsed: any;
         try {
-          const parsed = JSON.parse(payload);
-          const delta = parsed.choices?.[0]?.delta?.content;
-          if (delta) yield delta;
+          parsed = JSON.parse(payload);
         } catch {
           // Ignore keep-alive / malformed lines from local servers.
+          continue;
         }
+        // Some upstreams send HTTP 200, then a JSON error event mid-stream.
+        // Propagate it instead of ending normally, so callers do not save a
+        // partial response and report success.
+        if (parsed?.error) throw this.upstreamError(parsed.error);
+        const delta = parsed.choices?.[0]?.delta?.content;
+        if (delta) yield delta;
       }
     }
   }

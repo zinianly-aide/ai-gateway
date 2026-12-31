@@ -40,6 +40,16 @@ async function startMockUpstream(): Promise<{
       }
       if (body.stream) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        if (body.model === 'stream-boom') {
+          res.write(
+            `data: ${JSON.stringify({ choices: [{ delta: { content: 'hel' } }] })}\n\n`
+          );
+          res.write(
+            `data: ${JSON.stringify({ error: { message: 'model crashed mid-stream', type: 'server_error' } })}\n\n`
+          );
+          res.end('data: [DONE]\n\n');
+          return;
+        }
         res.write(
           `data: ${JSON.stringify({ choices: [{ delta: { content: 'hel' } }] })}\n\n`
         );
@@ -167,6 +177,24 @@ test('gateway routes registry and prefixed models to the local provider', async 
     assert.match(streamed.body, /\[DONE\]/);
   } finally {
     await app.close();
+    server.close();
+  }
+});
+
+test('adapter propagates mid-stream error events instead of completing', async () => {
+  const { server, baseUrl } = await startMockUpstream();
+  try {
+    const adapter = new OpenAICompatibleAdapter('ollama', baseUrl);
+    let text = '';
+    await assert.rejects(async () => {
+      for await (const chunk of adapter.streamChat(chatInput('stream-boom'))) {
+        text += chunk;
+      }
+    }, /stream error.*model crashed mid-stream/);
+    // Partial content was yielded before the error, but the generator threw
+    // rather than finishing normally, so callers must not report success.
+    assert.equal(text, 'hel');
+  } finally {
     server.close();
   }
 });
