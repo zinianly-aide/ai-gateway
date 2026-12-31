@@ -86,7 +86,11 @@ export async function buildApp(options: BuildAppOptions = {}) {
         return;
       } catch {}
     }
-    if (authRequired && req.url.startsWith('/v1/')) {
+    // Decide from the matched route, not the raw URL: the router decodes
+    // percent-encoded path characters (/%76%31/models -> /v1/models), so
+    // testing req.url would let encoded requests skip authentication.
+    const routeUrl: string | undefined = req.routeOptions?.url;
+    if (authRequired && routeUrl?.startsWith('/v1/')) {
       return reply.code(401).send({
         error: { message: 'Unauthorized', type: 'authentication_error', param: null, code: null }
       });

@@ -59,6 +59,13 @@ test('REQUIRE_AUTH: /v1/* rejects missing/bad JWT and accepts a valid one', asyn
   try {
     assert.equal((await app.inject({ url: '/health' })).statusCode, 200);
     assert.equal((await app.inject({ url: '/v1/models' })).statusCode, 401);
+    // Percent-encoded path characters must not bypass auth: the router
+    // decodes /%76%31/... to /v1/... before matching, so the check has to
+    // run against the matched route rather than the raw URL.
+    assert.equal((await app.inject({ url: '/%76%31/models' })).statusCode, 401);
+    assert.equal((await app.inject({ url: '/%76%31/conversations' })).statusCode, 401);
+    // Public routes stay public even when encoded.
+    assert.equal((await app.inject({ url: '/%68ealth' })).statusCode, 200);
     assert.equal(
       (
         await app.inject({
