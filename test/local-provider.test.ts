@@ -50,6 +50,29 @@ async function startMockUpstream(): Promise<{
           res.end('data: [DONE]\n\n');
           return;
         }
+        if (body.model === 'stream-truncated') {
+          // Partial content, then a clean close with no terminating event.
+          res.end(
+            `data: ${JSON.stringify({
+              choices: [{ delta: { content: 'hel' }, finish_reason: null }]
+            })}\n\n`
+          );
+          return;
+        }
+        if (body.model === 'stream-finish-reason') {
+          // No [DONE], but a non-empty finish_reason marks completion.
+          res.write(
+            `data: ${JSON.stringify({
+              choices: [{ delta: { content: 'hel' }, finish_reason: null }]
+            })}\n\n`
+          );
+          res.end(
+            `data: ${JSON.stringify({
+              choices: [{ delta: { content: 'lo' }, finish_reason: 'stop' }]
+            })}\n\n`
+          );
+          return;
+        }
         res.write(
           `data: ${JSON.stringify({ choices: [{ delta: { content: 'hel' } }] })}\n\n`
         );
@@ -194,6 +217,38 @@ test('adapter propagates mid-stream error events instead of completing', async (
     // Partial content was yielded before the error, but the generator threw
     // rather than finishing normally, so callers must not report success.
     assert.equal(text, 'hel');
+  } finally {
+    server.close();
+  }
+});
+
+test('adapter rejects a stream that ends without a terminating event', async () => {
+  const { server, baseUrl } = await startMockUpstream();
+  try {
+    const adapter = new OpenAICompatibleAdapter('ollama', baseUrl);
+    let text = '';
+    await assert.rejects(async () => {
+      for await (const chunk of adapter.streamChat(chatInput('stream-truncated'))) {
+        text += chunk;
+      }
+    }, /ended before completion/);
+    // Partial content was yielded, but the generator threw rather than
+    // finishing normally, so callers must not save it as a success.
+    assert.equal(text, 'hel');
+  } finally {
+    server.close();
+  }
+});
+
+test('adapter accepts finish_reason as completion without [DONE]', async () => {
+  const { server, baseUrl } = await startMockUpstream();
+  try {
+    const adapter = new OpenAICompatibleAdapter('ollama', baseUrl);
+    let text = '';
+    for await (const chunk of adapter.streamChat(chatInput('stream-finish-reason'))) {
+      text += chunk;
+    }
+    assert.equal(text, 'hello');
   } finally {
     server.close();
   }

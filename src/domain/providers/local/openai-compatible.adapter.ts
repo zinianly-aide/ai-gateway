@@ -99,29 +99,53 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     }
     const decoder = new TextDecoder();
     let buffer = '';
+    // A clean EOF is not completion: some upstreams close after partial
+    // content with no terminating event. Only [DONE] or a non-empty
+    // finish_reason marks the generation as finished.
+    let completed = false;
+    const self = this;
+    async function* processLine(rawLine: string): AsyncGenerator<string, void, unknown> {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) return;
+      const payload = line.slice('data:'.length).trim();
+      if (payload === '[DONE]') {
+        completed = true;
+        return;
+      }
+      let parsed: any;
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        // Ignore keep-alive / malformed lines from local servers.
+        return;
+      }
+      // Some upstreams send HTTP 200, then a JSON error event mid-stream.
+      // Propagate it instead of ending normally, so callers do not save a
+      // partial response and report success.
+      if (parsed?.error) throw self.upstreamError(parsed.error);
+      const choice = parsed.choices?.[0];
+      if (choice?.finish_reason) completed = true;
+      const delta = choice?.delta?.content;
+      if (delta) yield delta;
+    }
     for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
       buffer += decoder.decode(chunk, { stream: true });
       let newline: number;
       while ((newline = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, newline).trim();
+        const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
-        if (!line.startsWith('data:')) continue;
-        const payload = line.slice('data:'.length).trim();
-        if (payload === '[DONE]') return;
-        let parsed: any;
-        try {
-          parsed = JSON.parse(payload);
-        } catch {
-          // Ignore keep-alive / malformed lines from local servers.
-          continue;
-        }
-        // Some upstreams send HTTP 200, then a JSON error event mid-stream.
-        // Propagate it instead of ending normally, so callers do not save a
-        // partial response and report success.
-        if (parsed?.error) throw this.upstreamError(parsed.error);
-        const delta = parsed.choices?.[0]?.delta?.content;
-        if (delta) yield delta;
+        yield* processLine(line);
+        if (completed && line.trim() === 'data: [DONE]') return;
       }
+    }
+    // Flush a final line that arrived without a trailing newline.
+    buffer += decoder.decode();
+    if (buffer.trim()) yield* processLine(buffer);
+    if (!completed) {
+      throw new Error(
+        `Provider ${this.name} stream from ${this.endpoint} ended before completion ` +
+          `(no [DONE] or finish_reason); partial response discarded`
+      );
     }
   }
 }
