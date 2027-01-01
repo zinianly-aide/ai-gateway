@@ -5,6 +5,7 @@ A Node.js/TypeScript AI gateway for Dify/OpenAI-compatible routing.
 ## What works now
 
 - OpenAI-compatible `POST /v1/chat/completions`
+- Anthropic-compatible `POST /v1/messages` (Claude Code ingress, see below)
 - OpenAI-compatible `GET /v1/models`
 - Dify bridge for blocking + streaming chat
 - Model registry in `config/models.json` (see below), with prefix routing as fallback:
@@ -25,6 +26,38 @@ A Node.js/TypeScript AI gateway for Dify/OpenAI-compatible routing.
   - `conversation_id` for upstream Dify continuation
 - Token counting with `tiktoken`
 - Context budget estimation + compression metadata for Cline-style clients
+
+## Anthropic ingress (Claude Code on local models)
+
+`POST /v1/messages` accepts Anthropic-format requests and routes them
+through the model registry to a local provider (merged from
+claude-local-proxy). Point Claude Code at the gateway:
+
+```bash
+export ANTHROPIC_BASE_URL=http://127.0.0.1:3000
+# Credential is sent as x-api-key. Use a gateway JWT, or set
+# GATEWAY_API_KEY on the gateway and use that value here.
+# (ANTHROPIC_AUTH_TOKEN=<same> also works; it is sent as Bearer.)
+export ANTHROPIC_API_KEY=<gateway JWT or GATEWAY_API_KEY>
+claude
+```
+
+Routing: a `claude*` model name means "the client thinks it is talking to
+Claude", so it goes to `ANTHROPIC_INGRESS_PROVIDER` (default `ollama`)
+with `ANTHROPIC_INGRESS_FALLBACK_MODEL` (default `qwen2.5:7b`) — not to
+Anthropic cloud. Naming a registry model (e.g. `qwen2.5:7b`) or an
+`ollama/<model>` prefix routes as usual, and `ANTHROPIC_INGRESS_MODEL`
+pins every request to one registry id. Auth matches the rest of `/v1/*`:
+open unless `REQUIRE_AUTH=true`, then a valid JWT or `GATEWAY_API_KEY`
+(via `x-api-key` or Bearer) is required.
+
+Concurrency is bounded by `MAX_INFLIGHT` (default 1) with FIFO queueing —
+one local GPU does not run parallel generations faster, and queueing beats
+429s that clients retry into worse contention.
+
+Limitation: text only. Tool definitions are ignored and the model cannot
+emit `tool_use` blocks, so Claude Code gets chat rather than agentic tool
+execution for now.
 
 ## Current storage model
 
@@ -60,6 +93,15 @@ ENABLE_DEV_LOGIN=false
 
 # When true, /v1/* without a valid JWT returns 401. Default off.
 REQUIRE_AUTH=false
+
+# Optional static key accepted as Bearer or x-api-key (for Claude Code).
+# GATEWAY_API_KEY=
+
+# Anthropic ingress: concurrency bound and local routing defaults.
+MAX_INFLIGHT=1
+# ANTHROPIC_INGRESS_MODEL=qwen2.5:7b
+# ANTHROPIC_INGRESS_PROVIDER=ollama
+# ANTHROPIC_INGRESS_FALLBACK_MODEL=qwen2.5:7b
 
 # Local providers (enabled by default; *_ENABLED=false to disable).
 OLLAMA_BASE_URL=http://127.0.0.1:11434

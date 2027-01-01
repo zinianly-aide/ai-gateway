@@ -1,7 +1,7 @@
 import axios from 'axios';
 import type { AxiosError } from 'axios';
 import type { ProviderAdapter } from './base/provider-adapter.js';
-import type { ChatRequest, ChatResponse } from '../../core-types.js';
+import type { ChatRequest, ChatResponse, StreamChatResult } from '../../core-types.js';
 
 export class DifyProviderError extends Error {
   statusCode: number;
@@ -72,7 +72,7 @@ export class DifyAdapter implements ProviderAdapter {
     }
   }
 
-  async *streamChat(input: ChatRequest): AsyncGenerator<string, void, unknown> {
+  async *streamChat(input: ChatRequest): AsyncGenerator<string, StreamChatResult, unknown> {
     const query = this.buildQuery(input.messages);
 
     let response;
@@ -128,7 +128,7 @@ export class DifyAdapter implements ProviderAdapter {
         if (!dataLines.length) continue;
 
         const payload = dataLines.join('\n');
-        if (payload === '[DONE]') return;
+        if (payload === '[DONE]') return { finishReason: 'stop' };
 
         let event: any;
         try {
@@ -155,6 +155,8 @@ export class DifyAdapter implements ProviderAdapter {
         }
       }
     }
+    // Dify reports no truncation reason; a stream that ends here stopped.
+    return { finishReason: 'stop' };
   }
 
   private buildQuery(messages: ChatRequest['messages']): string {

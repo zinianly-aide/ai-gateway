@@ -60,7 +60,13 @@ export class ChatService {
 
   async streamChat(input: ChatRequest): Promise<{
     stream: AsyncGenerator<string, void, unknown>;
-    onFinal: () => Promise<{ persistedConversationId?: string; persistenceStatus: 'ok' | 'degraded'; persistenceError?: string }>;
+    onFinal: () => Promise<{
+      persistedConversationId?: string;
+      persistenceStatus: 'ok' | 'degraded';
+      persistenceError?: string;
+      /** Upstream finish reason ("stop", "length", ...), once the stream has ended. */
+      finishReason?: string;
+    }>;
   }> {
     const prepared = await this.prepareMessages(input);
     const provider = this.registry.getProvider(input.provider);
@@ -70,11 +76,23 @@ export class ChatService {
 
     const rawStream = provider.streamChat({ ...input, messages: prepared.messages });
     let fullText = '';
+    let finishReason: string | undefined;
 
     async function* collectingStream() {
-      for await (const chunk of rawStream) {
-        fullText += chunk;
-        yield chunk;
+      // Iterate manually (not for-await) so the provider generator's
+      // return value — its completion metadata — is not discarded.
+      try {
+        let step = await rawStream.next();
+        while (!step.done) {
+          fullText += step.value;
+          yield step.value;
+          step = await rawStream.next();
+        }
+        finishReason = step.value?.finishReason;
+      } finally {
+        // Consumer stopped early or the provider threw: close the
+        // upstream generator instead of leaving it suspended.
+        await rawStream.return(undefined as never).catch(() => {});
       }
     }
 
@@ -86,7 +104,7 @@ export class ChatService {
           provider: input.provider,
           model: input.model,
           content: fullText,
-          finishReason: 'stop',
+          finishReason: finishReason ?? 'stop',
           raw: {
             gateway: {
               upstreamConversationId: input.conversationId,
@@ -103,13 +121,15 @@ export class ChatService {
           });
           return {
             persistedConversationId: persisted.conversationId,
-            persistenceStatus: 'ok' as const
+            persistenceStatus: 'ok' as const,
+            finishReason
           };
         } catch (err: any) {
           console.error('[persistence] streaming.persist.error', err?.message || err);
           return {
             persistenceStatus: 'degraded' as const,
-            persistenceError: err?.message || String(err)
+            persistenceError: err?.message || String(err),
+            finishReason
           };
         }
       }

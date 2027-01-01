@@ -21,6 +21,9 @@ import { authRoutes } from './routes/auth.js';
 import { conversationRoutes } from './routes/conversations.js';
 import { usageRoutes } from './routes/usage.js';
 import { modelRoutes } from './routes/models.js';
+import { anthropicMessagesRoutes } from './routes/anthropic-messages.js';
+import { InflightQueue, maxInflightFromEnv } from './domain/queue/inflight-queue.js';
+import { timingSafeEqual } from 'node:crypto';
 
 export interface BuildAppOptions {
   env?: NodeJS.ProcessEnv;
@@ -77,12 +80,28 @@ export async function buildApp(options: BuildAppOptions = {}) {
   app.decorate('chatService', chatService);
   app.decorate('modelRouter', modelRouter);
   const authRequired = requireAuth(env);
+  // Optional static key for clients that cannot mint a JWT (Claude Code
+  // sends ANTHROPIC_API_KEY as x-api-key, ANTHROPIC_AUTH_TOKEN as Bearer).
+  const gatewayApiKey = env.GATEWAY_API_KEY?.trim() || undefined;
+  const matchesGatewayKey = (candidate: string) => {
+    if (!gatewayApiKey) return false;
+    const a = Buffer.from(candidate);
+    const b = Buffer.from(gatewayApiKey);
+    return a.length === b.length && timingSafeEqual(a, b);
+  };
   app.addHook('preHandler', async (req: any, reply: any) => {
     const auth = req.headers.authorization;
-    if (auth?.startsWith('Bearer ')) {
+    const bearer = auth?.startsWith('Bearer ') ? auth.slice('Bearer '.length) : undefined;
+    // Anthropic clients authenticate with x-api-key instead of Bearer.
+    const credential = bearer || (req.headers['x-api-key'] as string | undefined);
+    if (credential) {
+      if (matchesGatewayKey(credential)) {
+        req.user = { id: 'gateway-api-key' };
+        return;
+      }
       try {
-        const decoded = await req.jwtVerify();
-        req.user = { id: (decoded as any).sub || 'demo-user' };
+        const decoded = app.jwt.verify(credential) as any;
+        req.user = { id: decoded.sub || 'demo-user' };
         return;
       } catch {}
     }
@@ -91,6 +110,12 @@ export async function buildApp(options: BuildAppOptions = {}) {
     // testing req.url would let encoded requests skip authentication.
     const routeUrl: string | undefined = req.routeOptions?.url;
     if (authRequired && routeUrl?.startsWith('/v1/')) {
+      if (routeUrl === '/v1/messages') {
+        return reply.code(401).send({
+          type: 'error',
+          error: { type: 'authentication_error', message: 'Unauthorized' }
+        });
+      }
       return reply.code(401).send({
         error: { message: 'Unauthorized', type: 'authentication_error', param: null, code: null }
       });
@@ -102,6 +127,12 @@ export async function buildApp(options: BuildAppOptions = {}) {
   await authRoutes(app, { devLoginEnabled: devLoginEnabled(env) });
   await chatRoutes(app);
   await modelRoutes(app);
+  await anthropicMessagesRoutes(app, {
+    queue: new InflightQueue(maxInflightFromEnv(env)),
+    ingressModel: env.ANTHROPIC_INGRESS_MODEL?.trim() || undefined,
+    ingressProvider: env.ANTHROPIC_INGRESS_PROVIDER?.trim() || 'ollama',
+    fallbackModel: env.ANTHROPIC_INGRESS_FALLBACK_MODEL?.trim() || 'qwen2.5:7b'
+  });
   await conversationRoutes(app);
   await usageRoutes(app);
 
