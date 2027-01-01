@@ -40,6 +40,14 @@ async function startMockOllama(): Promise<{ server: Server; baseUrl: string; see
           res.end('data: [DONE]\n\n');
           return;
         }
+        if (body.model === 'stream-length') {
+          // Upstream truncated at max_tokens: finish_reason "length".
+          res.write(
+            `data: ${JSON.stringify({ choices: [{ delta: { content: 'trunc' }, finish_reason: 'length' }] })}\n\n`
+          );
+          res.end('data: [DONE]\n\n');
+          return;
+        }
         res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Hel' } }] })}\n\n`);
         res.write(
           `data: ${JSON.stringify({ choices: [{ delta: { content: 'lo' }, finish_reason: 'stop' }] })}\n\n`
@@ -139,6 +147,8 @@ test('POST /v1/messages streaming emits Anthropic SSE event sequence', async () 
     ]);
     assert.match(res.body, /"text":"Hel"/);
     assert.match(res.body, /"text":"lo"/);
+    // Upstream finish_reason "stop" maps to end_turn in message_delta.
+    assert.match(res.body, /"stop_reason":"end_turn"/);
     // Registry model kept its ollama routing.
     assert.equal(mock.seen[0].body.model, 'qwen2.5:7b');
   } finally {
@@ -248,6 +258,55 @@ test('POST /v1/messages validates messages array', async () => {
     });
     assert.equal(res.statusCode, 400);
     assert.equal(res.json().error.type, 'invalid_request_error');
+  } finally {
+    await app.close();
+    mock.server.close();
+  }
+});
+
+test('POST /v1/messages streaming: upstream length maps to stop_reason max_tokens', async () => {
+  const { app, mock } = await makeApp({ ANTHROPIC_INGRESS_FALLBACK_MODEL: 'stream-length' });
+  try {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/messages',
+      payload: {
+        model: 'claude-sonnet-4-5',
+        max_tokens: 16,
+        stream: true,
+        messages: [{ role: 'user', content: 'hi' }]
+      }
+    });
+    assert.equal(res.statusCode, 200);
+    assert.match(res.body, /"text":"trunc"/);
+    const delta = res.body
+      .split('\n\n')
+      .find((block) => block.startsWith('event: message_delta'));
+    assert.ok(delta, 'message_delta event present');
+    const data = JSON.parse(delta.split('\n')[1].slice('data: '.length));
+    assert.equal(data.delta.stop_reason, 'max_tokens');
+    assert.match(res.body, /^event: message_stop$/m);
+  } finally {
+    await app.close();
+    mock.server.close();
+  }
+});
+
+test('POST /v1/chat/completions streaming: upstream length is the final finish_reason', async () => {
+  const { app, mock } = await makeApp();
+  try {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      payload: {
+        model: 'ollama/stream-length',
+        stream: true,
+        messages: [{ role: 'user', content: 'hi' }]
+      }
+    });
+    assert.equal(res.statusCode, 200);
+    assert.match(res.body, /"finish_reason":"length"/);
+    assert.match(res.body, /data: \[DONE\]/);
   } finally {
     await app.close();
     mock.server.close();

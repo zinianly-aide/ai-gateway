@@ -20,6 +20,12 @@ export interface ChatRequest {
   metadata?: Record<string, any>;
 }
 
+/** Completion metadata a streaming provider returns when its stream ends. */
+export interface StreamChatResult {
+  /** Upstream finish reason, e.g. "stop" or "length" (max_tokens hit). */
+  finishReason?: string;
+}
+
 export interface ChatResponse {
   id: string;
   provider: string;

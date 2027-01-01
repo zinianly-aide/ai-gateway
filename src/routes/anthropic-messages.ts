@@ -187,11 +187,19 @@ export async function anthropicMessagesRoutes(
             reply.raw.end();
             return;
           }
-          await onFinal();
+          const final = await onFinal();
           send('content_block_stop', { type: 'content_block_stop', index: 0 });
           send('message_delta', {
             type: 'message_delta',
-            delta: { stop_reason: 'end_turn', stop_sequence: null },
+            delta: {
+              // Upstream "length" means max_tokens truncated the reply;
+              // reporting end_turn would hide that from the client.
+              stop_reason:
+                final.finishReason === 'length' || final.finishReason === 'max_tokens'
+                  ? 'max_tokens'
+                  : 'end_turn',
+              stop_sequence: null
+            },
             usage: { output_tokens: 0 }
           });
           send('message_stop', { type: 'message_stop' });

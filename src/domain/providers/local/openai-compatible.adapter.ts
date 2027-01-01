@@ -1,5 +1,5 @@
 import type { ProviderAdapter } from '../base/provider-adapter.js';
-import type { ChatRequest, ChatResponse } from '../../../core-types.js';
+import type { ChatRequest, ChatResponse, StreamChatResult } from '../../../core-types.js';
 
 /**
  * Adapter for local OpenAI-compatible servers (Ollama, llama.cpp
@@ -92,7 +92,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     };
   }
 
-  async *streamChat(input: ChatRequest): AsyncGenerator<string, void, unknown> {
+  async *streamChat(input: ChatRequest): AsyncGenerator<string, StreamChatResult, unknown> {
     const res = await this.post(input, true);
     if (!res.body) {
       throw new Error(`Provider ${this.name} returned no stream body`);
@@ -103,6 +103,9 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
     // content with no terminating event. Only [DONE] or a non-empty
     // finish_reason marks the generation as finished.
     let completed = false;
+    // Last non-empty finish_reason seen; returned to the caller so a
+    // max_tokens truncation ("length") is not reported as a clean stop.
+    let finishReason: string | undefined;
     const self = this;
     async function* processLine(rawLine: string): AsyncGenerator<string, void, unknown> {
       const line = rawLine.trim();
@@ -124,7 +127,10 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
       // partial response and report success.
       if (parsed?.error) throw self.upstreamError(parsed.error);
       const choice = parsed.choices?.[0];
-      if (choice?.finish_reason) completed = true;
+      if (choice?.finish_reason) {
+        completed = true;
+        finishReason = choice.finish_reason;
+      }
       const delta = choice?.delta?.content;
       if (delta) yield delta;
     }
@@ -135,7 +141,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
         const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
         yield* processLine(line);
-        if (completed && line.trim() === 'data: [DONE]') return;
+        if (completed && line.trim() === 'data: [DONE]') return { finishReason };
       }
     }
     // Flush a final line that arrived without a trailing newline.
@@ -147,5 +153,6 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
           `(no [DONE] or finish_reason); partial response discarded`
       );
     }
+    return { finishReason };
   }
 }

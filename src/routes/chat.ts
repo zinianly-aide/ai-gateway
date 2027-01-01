@@ -16,7 +16,7 @@ function sseChunk(content: string) {
   })}\n\n`;
 }
 
-function sseFinal(extra?: Record<string, any>) {
+function sseFinal(extra?: Record<string, any>, finishReason = 'stop') {
   return `data: ${JSON.stringify({
     id: `chatcmpl-${Date.now()}`,
     object: 'chat.completion.chunk',
@@ -24,7 +24,7 @@ function sseFinal(extra?: Record<string, any>) {
       {
         index: 0,
         delta: extra || {},
-        finish_reason: 'stop'
+        finish_reason: finishReason
       }
     ]
   })}\n\ndata: [DONE]\n\n`;
@@ -64,7 +64,7 @@ export async function chatRoutes(app: FastifyInstance) {
         const finalMeta: any = { persistence_status: finalInfo.persistenceStatus };
         if (finalInfo.persistedConversationId) finalMeta.gateway_conversation_id = finalInfo.persistedConversationId;
         if (finalInfo.persistenceError) finalMeta.persistence_error = finalInfo.persistenceError;
-        reply.raw.write(sseFinal(finalMeta));
+        reply.raw.write(sseFinal(finalMeta, finalInfo.finishReason ?? 'stop'));
         reply.raw.end();
         return reply;
       }
