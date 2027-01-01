@@ -1,0 +1,30 @@
+{
+    "defaultProvider": "openai",
+    "models": [
+        {
+            "id": "dify-app",
+            "owned_by": "dify",
+            "provider": "dify"
+        },
+        {
+            "id": "claude-3-5-sonnet",
+            "owned_by": "anthropic",
+            "provider": "anthropic"
+        },
+        {
+            "id": "gpt-4o-mini",
+            "owned_by": "openai-compatible",
+            "provider": "openai"
+        },
+        {
+            "id": "qwen2.5:7b",
+            "owned_by": "ollama",
+            "provider": "ollama"
+        },
+        {
+            "id": "autoglm",
+            "owned_by": "llama-server",
+            "provider": "llama-server"
+        }
+    ]
+}
